@@ -30,6 +30,15 @@ There are some caveats:
    container build --platform linux/arm64 -t claude-contained .
    ```
 
+   **No Rosetta?** Apple's builder VM turns Rosetta on by default, even when it isn't installed ([apple/container#1136](https://github.com/apple/container/issues/1136)). On a Mac without Rosetta, builds fail with `VZErrorDomain Code=2 "Rosetta is not installed"`, even for arm64 images. The image is arm64-native and doesn't need Rosetta, so turn it off for builds instead of installing it:
+   ```bash
+   mkdir -p ~/.config/container
+   printf '\n[build]\nrosetta = false\n' >> ~/.config/container/config.toml  # or add `rosetta = false` to an existing [build] section
+   container system stop && container system start
+   container builder delete   # remove the builder VM that was configured with Rosetta; it is recreated on the next build
+   ```
+   This is for `container` 1.0+. Older versions used `container system property set build.rosetta false`.
+
 2. Put `claude-contained` somewhere on your PATH, optionally aliasing to `claude`.
    ```
    alias claude='claude-contained --yolo'
