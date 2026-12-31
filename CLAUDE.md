@@ -69,6 +69,10 @@ claude-contained -N .
 - `managed-launch.py` is the maintained host supervisor, embedded in both launchers
   to preserve single-file installs. Regenerate with `python3 tests/embed-managed-launch.py`;
   `--check` verifies parity. Host Python 3.9+ is required.
+  `managed_launch` writes it to a private `mktemp -d` file and runs `python3 -I` on it.
+  Never feed it through `python3 /dev/fd/N` (macOS `/bin/bash` 3.2 heredocs are
+  seekable files whose shared offset Python leaves at EOF, so it runs an empty
+  script and exits 0 silently) nor through `$(cat <<EOF)` (bash 3.2 misparses it).
 - Native `~/.codex` is never mounted. Per-folder homes persist under
   `~/.claude-contained/codex/projects/`; private setup is seeded once, without history.
 - Contained Codex auth is shared through the separately mounted

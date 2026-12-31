@@ -932,16 +932,16 @@ show_shared_skills_summary() {
 
 # Native host supervisor is embedded to preserve single-file launcher installs.
 managed_launch() {
-  # The script is fed on fd 3 by a plain heredoc rather than through $(...):
-  # bash 3.2 (macOS /bin/bash) misparses quotes inside heredocs within $(...).
-  python3 /dev/fd/3 "docker" "$0" "$tool" "$shell_mode" "$yolo_mode" "$attach_mode" "$attach_name" \
-    "$ssh_mode" "$worktree_mode" "$lock_worktrees" "$contained_node_modules" "${CLAUDE_MEMORY:-8g}" "$explicit_paths" \
-    "${#paths[@]}" "${paths[@]}" "${#path_modes[@]}" "${path_modes[@]}" \
-    "${#share_skills_dirs[@]}" "${share_skills_dirs[@]+"${share_skills_dirs[@]}"}" \
-    "${#port_maps[@]}" "${port_maps[@]+"${port_maps[@]}"}" \
-    "${#host_forwards[@]}" "${host_forwards[@]+"${host_forwards[@]}"}" \
-    "${#tool_args[@]}" "${tool_args[@]+"${tool_args[@]}"}" \
-    "${#CC_ORIGINAL_ARGS[@]}" "${CC_ORIGINAL_ARGS[@]+"${CC_ORIGINAL_ARGS[@]}"}" 3<<'CC_MANAGED_PY'
+  # The script goes to a private temp file and python3 runs it by path. Not
+  # python3 /dev/fd/N with a heredoc: macOS /bin/bash 3.2 backs heredocs with a
+  # seekable file, opening /dev/fd/N on macOS shares its offset, and Python's
+  # zip-archive probe of the script path leaves that offset at EOF -- Python then
+  # runs an empty script and exits 0 without doing anything. Not $(cat <<EOF)
+  # either: bash 3.2 misparses quotes inside heredocs within $(...). -I keeps the
+  # temp dir off sys.path.
+  local script_dir status=0
+  script_dir="$(mktemp -d "${TMPDIR:-/tmp}/claude-contained.XXXXXX")"
+  cat > "$script_dir/managed-launch.py" <<'CC_MANAGED_PY'
 # BEGIN EMBEDDED MANAGED LAUNCH
 #!/usr/bin/env python3
 """Host-only lifecycle supervisor, embedded in both standalone launchers.
@@ -1380,6 +1380,16 @@ if __name__ == '__main__':
         sys.exit(130)
 # END EMBEDDED MANAGED LAUNCH
 CC_MANAGED_PY
+  python3 -I "$script_dir/managed-launch.py" "docker" "$0" "$tool" "$shell_mode" "$yolo_mode" "$attach_mode" "$attach_name" \
+    "$ssh_mode" "$worktree_mode" "$lock_worktrees" "$contained_node_modules" "${CLAUDE_MEMORY:-8g}" "$explicit_paths" \
+    "${#paths[@]}" "${paths[@]}" "${#path_modes[@]}" "${path_modes[@]}" \
+    "${#share_skills_dirs[@]}" "${share_skills_dirs[@]+"${share_skills_dirs[@]}"}" \
+    "${#port_maps[@]}" "${port_maps[@]+"${port_maps[@]}"}" \
+    "${#host_forwards[@]}" "${host_forwards[@]+"${host_forwards[@]}"}" \
+    "${#tool_args[@]}" "${tool_args[@]+"${tool_args[@]}"}" \
+    "${#CC_ORIGINAL_ARGS[@]}" "${CC_ORIGINAL_ARGS[@]+"${CC_ORIGINAL_ARGS[@]}"}" || status=$?
+  rm -rf "$script_dir"
+  return "$status"
 }
 
 # Test hook: when sourced with CLAUDE_CONTAINED_LIB_ONLY=1, stop here so the
