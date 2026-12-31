@@ -230,6 +230,75 @@ check_image_freshness() {
   fi
 }
 
+# Apple's builder VM enables Rosetta by default and fails to start without it,
+# even for arm64 builds (apple/container#1136). The image is arm64-native, so
+# turning Rosetta off for builds is the fix; never install Rosetta for this.
+CONTAINER_CONFIG_FILE="$HOME/.config/container/config.toml"
+
+# True when this is a Mac without Rosetta: arch -x86_64 only works with it.
+rosetta_missing() {
+  [[ "$(uname -s)" == Darwin ]] || return 1
+  ! arch -x86_64 /usr/bin/true >/dev/null 2>&1
+}
+
+# True when config.toml has `rosetta = false` in its [build] table.
+build_rosetta_disabled() {
+  [[ -f "$CONTAINER_CONFIG_FILE" ]] || return 1
+  awk '
+    /^[[:space:]]*\[/ { s = $0; sub(/#.*/, "", s); gsub(/[[:space:]]/, "", s); in_build = (s == "[build]"); next }
+    in_build && /^[[:space:]]*rosetta[[:space:]]*=[[:space:]]*false[[:space:]]*(#.*)?$/ { found = 1 }
+    END { exit !found }
+  ' "$CONTAINER_CONFIG_FILE"
+}
+
+# Sets `rosetta = false` in [build], replacing any other rosetta value there,
+# and keeps every other line of the file.
+write_build_rosetta_disabled() {
+  local tmp
+  mkdir -p "$(dirname "$CONTAINER_CONFIG_FILE")"
+  touch "$CONTAINER_CONFIG_FILE"
+  tmp="$(mktemp "${CONTAINER_CONFIG_FILE}.XXXXXX")"
+  awk '
+    /^[[:space:]]*\[/ {
+      s = $0; sub(/#.*/, "", s); gsub(/[[:space:]]/, "", s); in_build = (s == "[build]")
+      print
+      if (in_build && !done) { print "rosetta = false"; done = 1 }
+      next
+    }
+    in_build && /^[[:space:]]*rosetta[[:space:]]*=/ { next }
+    { print }
+    END { if (!done) { if (NR) print ""; print "[build]"; print "rosetta = false" } }
+  ' "$CONTAINER_CONFIG_FILE" > "$tmp"
+  mv "$tmp" "$CONTAINER_CONFIG_FILE"
+}
+
+# Before a build on a Mac without Rosetta: offer to turn Rosetta off for the
+# builder, restart the container system so it reads the setting, and delete
+# the builder VM that was created with Rosetta. Declining aborts the build.
+ensure_build_without_rosetta() {
+  rosetta_missing || return 0
+  build_rosetta_disabled && return 0
+  echo "Rosetta is not installed, and Apple's container builder fails to start without it" >&2
+  echo "(apple/container#1136). The image is arm64-native and does not need Rosetta." >&2
+  if [[ ! -t 0 ]]; then
+    echo "error: set 'rosetta = false' under [build] in $CONTAINER_CONFIG_FILE, then run" >&2
+    echo "  'container system stop && container system start && container builder delete'. See README." >&2
+    exit 1
+  fi
+  local answer
+  read -r -p "Disable Rosetta for container builds in $CONTAINER_CONFIG_FILE? [Y/n] " answer
+  case "${answer:-Y}" in
+    [Yy]*) ;;
+    *) echo "Aborted. See 'No Rosetta?' in the README for the manual steps." >&2; exit 1 ;;
+  esac
+  write_build_rosetta_disabled
+  echo "Restarting the container system so the builder picks up the setting..." >&2
+  container system stop
+  container system start
+  # Absent when no build has run yet; that is fine.
+  container builder delete >/dev/null 2>&1 || container builder delete --force >/dev/null 2>&1 || true
+}
+
 run_rebuild() (
   local mode="$1"
   local build_context refresh_token build_file source_bytes build_bytes source_hash
@@ -275,8 +344,15 @@ run_rebuild() (
       ;;
     full)
       echo "Rebuilding claude-contained image (full fresh rebuild)..." >&2
-      container build --file "$build_file" --pull --no-cache \
-        --build-arg "CC_SOURCE_HASH=${source_hash}" -t claude-contained:latest "$build_context"
+      if ! container build --file "$build_file" --pull --no-cache \
+          --build-arg "CC_SOURCE_HASH=${source_hash}" -t claude-contained:latest "$build_context"; then
+        if rosetta_missing; then
+          echo "If the error says 'Rosetta is not installed', the builder did not pick up" >&2
+          echo "'rosetta = false' from $CONTAINER_CONFIG_FILE: run" >&2
+          echo "  'container system stop && container system start && container builder delete' and retry." >&2
+        fi
+        exit 1
+      fi
       verify_rebuilt_image "$source_hash"
       ;;
     *)
@@ -426,6 +502,7 @@ fi
 
 # Handle rebuild mode (rebuild and exit)
 if [[ "$rebuild_mode" != "none" ]]; then
+  ensure_build_without_rosetta
   run_rebuild "$rebuild_mode"
   exit 0
 fi

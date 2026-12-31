@@ -37,7 +37,7 @@ There are some caveats:
    container system stop && container system start
    container builder delete   # remove the builder VM that was configured with Rosetta; it is recreated on the next build
    ```
-   This is for `container` 1.0+. Older versions used `container system property set build.rosetta false`.
+   `claude-contained --rebuild` notices this and offers to apply the steps above for you. This is for `container` 1.0+. Older versions used `container system property set build.rosetta false`.
 
 2. Put `claude-contained` somewhere on your PATH, optionally aliasing to `claude`.
    ```
